@@ -432,10 +432,10 @@ def ydl_opts(**extra):
     o = {
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 15,
-        "retries": 2,
-        "fragment_retries": 2,
-        "concurrent_fragment_downloads": 4,
+        "socket_timeout": 25,
+        "retries": 3,
+        "fragment_retries": 3,
+        "concurrent_fragment_downloads": 2,
     }
     if PROXY_URL:
         o["proxy"] = PROXY_URL
@@ -526,7 +526,7 @@ def gallery(url):
 
 def classify(err):
     low = str(err).lower()
-    if any(k in low for k in ("sign in", "log in", "login", "private", "cookies", "not a bot", "members-only")):
+    if any(k in low for k in ("sign in", "log in", "login required", "private","not a bot", "members-only")):
         return "err_login"
     if any(k in low for k in ("larger than", "too large", "max-filesize")):
         return "err_big"
@@ -576,10 +576,9 @@ async def maybe_alert(bot, err):
     """Warn admins (max once/hour) when the server IP is blocked or cookies are needed."""
     global ALERT_AT
     low = err.lower()
-    if any(k in low for k in ("sign in to confirm", "not a bot", "429", "cookies")) and time.time() - ALERT_AT > 3600:
+    if any(k in low for k in ( "429", "too many requests")) and time.time() - ALERT_AT > 3600:
         ALERT_AT = time.time()
-        await notify_admins(bot, "⚠️ <b>التحميل محجوب مؤقتاً</b> (فحص بوت أو حد طلبات).\n"
-                                 "📎 أرسل ملف cookies.txt جديداً للبوت، و/أو ضع PROXY_URL.")
+        await notify_admins(bot, "الموقع يقيد الطلبات")
 
 
 async def run_download(ctx, uid, code, kind, l):
