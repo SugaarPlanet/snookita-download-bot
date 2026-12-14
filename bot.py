@@ -5,7 +5,6 @@
 - Only BOT_TOKEN is required. Everything else has a sensible default.
 """
 import asyncio
-import base64
 import html
 import logging
 import os
@@ -41,8 +40,6 @@ MAX_BYTES = int(os.environ.get("MAX_MB", "49")) * 1024 * 1024  # Telegram bot up
 CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT", "30"))
 MAX_DURATION = int(os.environ.get("MAX_DURATION_SEC", "3600"))
-PROXY_URL = os.environ.get("PROXY_URL", "").strip()
-COOKIES_B64_DEFAULT = os.environ.get("COOKIES_B64", "").strip()
 
 ALLOWED_HOSTS = (
     "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "fb.watch",
@@ -130,7 +127,6 @@ def open_db():
 
 
 db, DB_PATH = open_db()
-COOKIES_PATH = os.environ.get("COOKIES_PATH") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "cookies.txt")
 for _k in ("force", "notify_join", "notify_block"):
     if not db.get(_k):
         db.set(_k, "1")
@@ -173,7 +169,8 @@ TEXTS = {
         "st_download": "⬇️ <b>جاري التحميل...</b>\n▰▰▰▱▱ 55%",
         "st_upload": "📤 <b>جاري الرفع إلى تيليجرام...</b>\n▰▰▰▰▱ 85%",
         "fail": "❌ <b>تعذر التحميل</b>\n\nقد يكون الملف أكبر من 50MB أو غير مدعوم. جرّب رابطاً آخر 🔁",
-        "err_login": "🔐 <b>هذا المحتوى يتطلب تسجيل دخول</b> أو أنه خاص.\nجرّب رابطاً عاماً 🌍",
+        "err_login": "🔐 <b>تعذّر الوصول إلى المحتوى دون تسجيل دخول.</b>\nالبوت لا يستخدم جلسة متصفحك؛ جرّب رابطًا عامًا متاحًا للجميع 🌍",
+        "err_blocked": "⏳ <b>المنصة قيّدت الطلبات مؤقتًا.</b>\nانتظر قليلًا ثم جرّب مجددًا.",
         "err_big": "📦 <b>الملف كبير جداً</b>\nالحد الأقصى 50MB. جرّب صيغة الصوت 🎵 فهي أخف.",
         "err_unavail": "🚫 <b>المحتوى غير متاح</b>\nربما حُذف أو غير متاح في منطقتنا.",
         "busy": "⏳ لديك تحميل قيد التنفيذ حالياً، انتظر ثوانٍ حتى ينتهي.",
@@ -231,7 +228,8 @@ TEXTS = {
         "st_download": "⬇️ <b>Downloading...</b>\n▰▰▰▱▱ 55%",
         "st_upload": "📤 <b>Uploading to Telegram...</b>\n▰▰▰▰▱ 85%",
         "fail": "❌ <b>Download failed</b>\n\nThe file may be over 50MB or unsupported. Try another link 🔁",
-        "err_login": "🔐 <b>This content needs login</b> or is private.\nTry a public link 🌍",
+        "err_login": "🔐 <b>This content requires login.</b>\nThe bot cannot use your browser session. Try a publicly accessible link 🌍",
+        "err_blocked": "⏳ <b>The platform is temporarily limiting requests.</b>\nPlease wait a while and try again.",
         "err_big": "📦 <b>File is too large</b>\nMax is 50MB. Try the audio option 🎵, it's lighter.",
         "err_unavail": "🚫 <b>Content unavailable</b>\nIt may be deleted or region-locked.",
         "busy": "⏳ You already have a download running. Please wait a few seconds.",
@@ -427,43 +425,22 @@ async def ensure(update, ctx, gate=True):
     return l
 
 
-# ═════════════════════════ cookies / proxy / yt-dlp ═════════════════════════
+# ═════════════════════════ yt-dlp ═════════════════════════
 def ydl_opts(**extra):
+    """Fetch publicly accessible media directly; never imports browser cookies."""
     o = {
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 15,
-        "retries": 2,
-        "fragment_retries": 2,
-        "concurrent_fragment_downloads": 4,
+        "socket_timeout": 25,
+        "retries": 3,
+        "fragment_retries": 3,
+        "extractor_retries": 2,
+        "file_access_retries": 2,
+        "concurrent_fragment_downloads": 2,
+        "noplaylist": True,
     }
-    if PROXY_URL:
-        o["proxy"] = PROXY_URL
-    if os.path.isfile(COOKIES_PATH):
-        o["cookiefile"] = COOKIES_PATH
     o.update(extra)
     return o
-
-
-def write_cookies(data: bytes):
-    os.makedirs(os.path.dirname(COOKIES_PATH), exist_ok=True)
-    fd = os.open(COOKIES_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-
-
-def cookie_lines(text):
-    return sum(1 for ln in text.splitlines() if ln and not ln.startswith("#") and len(ln.split("\t")) >= 7)
-
-
-def load_cookies_from_env():
-    b64 = (os.environ.get("COOKIES_B64") or COOKIES_B64_DEFAULT).strip()
-    if b64 and not os.path.isfile(COOKIES_PATH):
-        try:
-            write_cookies(base64.b64decode(b64))
-            log.info("cookies loaded from COOKIES_B64")
-        except Exception as e:  # noqa: BLE001
-            log.warning("bad COOKIES_B64: %s", e)
 
 
 def search_yt(query, limit=10):
@@ -526,14 +503,18 @@ def gallery(url):
 
 def classify(err):
     low = str(err).lower()
-    if any(k in low for k in ("sign in", "log in", "login", "private", "cookies", "not a bot", "members-only")):
+    if any(k in low for k in (
+        "sign in", "log in", "login", "private", "members-only",
+        "authentication required", "confirm you're not a bot",
+    )):
         return "err_login"
-    if any(k in low for k in ("larger than", "too large", "max-filesize")):
+    if any(k in low for k in ("429", "too many requests", "rate limit", "temporarily blocked")):
+        return "err_blocked"
+    if any(k in low for k in ("larger than", "too large", "max-filesize", "file is larger")):
         return "err_big"
     if any(k in low for k in ("unavailable", "removed", "not available", "deleted", "does not exist", "404")):
         return "err_unavail"
     return "fail"
-
 
 # ═════════════════════════ download flow ═════════════════════════
 def make_caption(kind, info, path, bot_name, l):
@@ -573,14 +554,17 @@ ALERT_AT = 0.0
 
 
 async def maybe_alert(bot, err):
-    """Warn admins (max once/hour) when the server IP is blocked or cookies are needed."""
+    """Notify admins about temporary platform restrictions; never request cookies."""
     global ALERT_AT
-    low = err.lower()
-    if any(k in low for k in ("sign in to confirm", "not a bot", "429", "cookies")) and time.time() - ALERT_AT > 3600:
+    low = str(err).lower()
+    markers = ("429", "too many requests", "rate limit", "temporarily blocked")
+    if any(k in low for k in markers) and time.time() - ALERT_AT > 3600:
         ALERT_AT = time.time()
-        await notify_admins(bot, "⚠️ <b>التحميل محجوب مؤقتاً</b> (فحص بوت أو حد طلبات).\n"
-                                 "📎 أرسل ملف cookies.txt جديداً للبوت، و/أو ضع PROXY_URL.")
-
+        await notify_admins(
+            bot,
+            "⚠️ <b>المنصة تفرض قيودًا مؤقتة على الطلبات.</b>\n"
+            "أوقف المحاولات المتكررة وانتظر قليلًا ثم أعد المحاولة."
+        )
 
 async def run_download(ctx, uid, code, kind, l):
     url = db.link(code)
@@ -799,24 +783,20 @@ def panel():
     new = c("SELECT COUNT(*) c FROM users WHERE joined=?", str(date.today()))
     dls = c("SELECT COALESCE(SUM(downloads),0) c FROM users")
     ok = lambda k: "✅" if db.get(k) == "1" else "❌"  # noqa: E731
-    ck = "✅" if os.path.isfile(COOKIES_PATH) else "❌"
-    px = "✅" if PROXY_URL else "❌"
     text = (f"🤖 <b>لوحة التحكم</b>\n\n"
             f"👥 المستخدمون: <b>{total}</b>\n🆕 جدد اليوم: <b>{new}</b>\n"
             f"🚫 حظروا البوت: {blocked}\n⛔ محظورون: {banned}\n📥 التحميلات: <b>{dls}</b>\n\n"
-            f"🍪 الكوكيز: {ck}   🌍 البروكسي: {px}\n\n"
+            "🌐 التحميل: وصول مباشر للمحتوى العام دون جلسات متصفح.\n\n"
             "📋 <b>الأوامر النصية (بديل سريع):</b>\n"
             "/addsub @قناة — إضافة اشتراك إجباري\n/delsub @قناة — حذف اشتراك\n/subs — عرض الاشتراكات\n"
             "/ban id — حظر\n/unban id — فك الحظر\n"
-            "/cookies — حالة الكوكيز\n/delcookies — حذفها\n"
             "/broadcast — إذاعة (بالرد على رسالة)\n\n"
-            "📎 لتحديث الكوكيز: أرسل ملف cookies.txt للبوت.")
+            "\nلا تُرسل ملفات جلسات المتصفح أو كلمات المرور إلى البوت.")
     kb = M([
         [B(f"🔒 الاشتراك الإجباري {ok('force')}", callback_data="adm:force")],
         [B("📢 إذاعة", callback_data="adm:broadcast"), B("📋 الاشتراكات", callback_data="adm:subs")],
         [B("➕ إضافة اشتراك", callback_data="adm:addsub"), B("➖ حذف اشتراك", callback_data="adm:delsub")],
         [B("⛔ حظر مستخدم", callback_data="adm:ban"), B("✅ فك حظر", callback_data="adm:unban")],
-        [B("🍪 حالة الكوكيز", callback_data="adm:cookies"), B("🗑️ حذف الكوكيز", callback_data="adm:delcookies")],
         [B(f"🔔 إشعار الدخول {ok('notify_join')}", callback_data="adm:notify_join"),
          B(f"🚫 إشعار الحظر {ok('notify_block')}", callback_data="adm:notify_block")],
         [B("🔄 تحديث", callback_data="adm:refresh")],
@@ -870,23 +850,6 @@ async def apply_ban_value(bot, chat_id, uid_str, value):
         return
     db.run("UPDATE users SET banned=? WHERE id=?", (value, uid))
     await bot.send_message(chat_id, "✅ تم.")
-
-
-async def send_cookies_status(bot, chat_id):
-    px = "مفعّل ✅" if PROXY_URL else "غير مفعّل ❌"
-    if os.path.isfile(COOKIES_PATH):
-        age = int((time.time() - os.path.getmtime(COOKIES_PATH)) / 86400)
-        await bot.send_message(chat_id, f"🍪 الكوكيز: موجودة (آخر تحديث قبل {age} يوم)\n🌍 البروكسي: {px}")
-    else:
-        await bot.send_message(chat_id, f"🍪 الكوكيز: غير موجودة\n🌍 البروكسي: {px}\n\n📎 أرسل ملف cookies.txt للبوت لتفعيلها.")
-
-
-async def delete_cookies_file(bot, chat_id):
-    try:
-        os.remove(COOKIES_PATH)
-    except FileNotFoundError:
-        pass
-    await bot.send_message(chat_id, "🗑️ تم حذف الكوكيز.")
 
 
 async def start_broadcast_job(bot, admin_id, chat_id, msg_id):
@@ -967,12 +930,6 @@ async def admin_callback(update, ctx, data):
         ctx.user_data["adm_action"] = "unban"
         await q.message.reply_text("✅ أرسل ID المستخدم لفك حظره:", reply_markup=cancel_kb())
         return
-    elif key == "cookies":
-        await send_cookies_status(ctx.bot, q.from_user.id)
-        return
-    elif key == "delcookies":
-        await delete_cookies_file(ctx.bot, q.from_user.id)
-        return
 
     text, kb = panel()
     try:
@@ -1010,38 +967,6 @@ async def cmd_ban(update, ctx, value=1):
 
 async def cmd_unban(update, ctx):
     await cmd_ban(update, ctx, 0)
-
-
-async def on_document(update, ctx):
-    """Admin sends cookies.txt (Netscape format) -> saved privately, message deleted."""
-    if not is_admin(update):
-        return
-    d = update.message.document
-    if not d or (d.file_size or 0) > 2_000_000 or not (d.file_name or "").lower().endswith((".txt", ".cookies")):
-        return
-    data = bytes(await (await d.get_file()).download_as_bytearray())
-    n = cookie_lines(data.decode("utf-8", "ignore"))
-    if n == 0:
-        await update.message.reply_text("❌ الملف ليس بصيغة cookies.txt (Netscape) صحيحة.")
-        return
-    write_cookies(data)
-    try:
-        await update.message.delete()
-    except TelegramError:
-        pass
-    await ctx.bot.send_message(update.effective_user.id, f"✅ تم حفظ الكوكيز ({n} سجل).\n🧹 حُذف الملف من المحادثة حفاظاً على أمان حسابك.")
-
-
-async def cmd_cookies(update, ctx):
-    if not is_admin(update):
-        return
-    await send_cookies_status(ctx.bot, update.effective_user.id)
-
-
-async def cmd_delcookies(update, ctx):
-    if not is_admin(update):
-        return
-    await delete_cookies_file(ctx.bot, update.effective_user.id)
 
 
 async def do_broadcast(bot, admin_id, from_chat, msg_id, ids):
@@ -1096,16 +1021,14 @@ def main():
     private = filters.ChatType.PRIVATE
     for name, fn in [("start", cmd_start), ("help", cmd_help), ("profile", cmd_profile),
                      ("addsub", cmd_addsub), ("delsub", cmd_delsub), ("subs", cmd_subs),
-                     ("ban", cmd_ban), ("unban", cmd_unban), ("cookies", cmd_cookies),
-                     ("delcookies", cmd_delcookies), ("broadcast", cmd_broadcast)]:
+                     ("ban", cmd_ban), ("unban", cmd_unban),
+                     ("broadcast", cmd_broadcast)]:
         app.add_handler(CommandHandler(name, fn, filters=private))
-    app.add_handler(MessageHandler(private & filters.Document.ALL, on_document))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(ChatMemberHandler(on_my_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, on_text))
     app.add_error_handler(on_error)
-    load_cookies_from_env()
-    log.info("Snookita started | db=%s | proxy=%s | cookies=%s", DB_PATH, bool(PROXY_URL), os.path.isfile(COOKIES_PATH))
+    log.info("Snookita started | db=%s | public-media mode", DB_PATH)
     app.run_polling(allowed_updates=["message", "callback_query", "my_chat_member"], drop_pending_updates=True)
 
 
