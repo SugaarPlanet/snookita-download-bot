@@ -525,10 +525,18 @@ def gallery(url):
 
 
 def classify(err):
+    """Classify only explicit access errors as private/login-required.
+
+    A generic mention of cookies or anti-bot protection does not prove that
+    the requested post is private.
+    """
     low = str(err).lower()
-    if any(k in low for k in ("sign in", "log in", "login", "private", "cookies", "not a bot", "members-only")):
+    if any(k in low for k in (
+        "sign in", "log in", "login required", "private video",
+        "private account", "members-only", "subscriber-only",
+    )):
         return "err_login"
-    if any(k in low for k in ("larger than", "too large", "max-filesize")):
+    if any(k in low for k in ("larger than", "too large", "max-filesize", "file is larger")):
         return "err_big"
     if any(k in low for k in ("unavailable", "removed", "not available", "deleted", "does not exist", "404")):
         return "err_unavail"
@@ -573,13 +581,13 @@ ALERT_AT = 0.0
 
 
 async def maybe_alert(bot, err):
-    """Warn admins (max once/hour) when the server IP is blocked or cookies are needed."""
+    """Notify admins about rate-limit/anti-bot errors without requesting credentials."""
     global ALERT_AT
     low = err.lower()
-    if any(k in low for k in ("sign in to confirm", "not a bot", "429", "cookies")) and time.time() - ALERT_AT > 3600:
+    if any(k in low for k in ("sign in to confirm", "not a bot", "429", "too many requests")) and time.time() - ALERT_AT > 3600:
         ALERT_AT = time.time()
-        await notify_admins(bot, "⚠️ <b>التحميل محجوب مؤقتاً</b> (فحص بوت أو حد طلبات).\n"
-                                 "📎 أرسل ملف cookies.txt جديداً للبوت، و/أو ضع PROXY_URL.")
+        await notify_admins(bot, "⚠️ <b>الموقع رفض طلب التنزيل أو فرض حدّاً مؤقتاً.</b>\n"
+                                 "راجع سجل Terminal لمعرفة رسالة yt-dlp الأصلية. لا ترسل ملفات جلسات أو بيانات تسجيل دخول.")
 
 
 async def run_download(ctx, uid, code, kind, l):
